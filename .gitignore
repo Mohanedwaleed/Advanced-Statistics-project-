@@ -1,9 +1,41 @@
+# Python virtual environments
 venv/
+python_filles/venv/
+ENV/
+env/
+
+# Python cache files
 pycache/
 *.pyc
+*.pyo
+*.pyd
+__pycache__/
+*.egg-info/
+dist/
+build/
+
+# Environment variables
 .env
+.env.local
+
+# OS files
 .DS_Store
+.gitkeep
+
+# R Project files
 r_dashboard/.Rproj.user/
 r_dashboard/.Rhistory
 r_dashboard/.RData
 .Rproj.user
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Large files and models (if tracking separately)
+*.h5
+models/
+data/detections_log.csv
