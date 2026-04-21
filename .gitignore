@@ -1,7 +1,7 @@
-python_filles/venv
+python_filles/venv/
 python_filles/__pycache__/
 *.pyc
 .env
-r_dashboard/.Rproj.user
+r_dashboard/.Rproj.user/
 r_dashboard/.Rhistory
 r_dashboard/.RData
