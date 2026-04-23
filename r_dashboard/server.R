@@ -1,34 +1,111 @@
 library(shiny)
+library(shinydashboard)
 library(dplyr)
 library(lubridate)
 library(plotly)
 library(DT)
 
-CSV_PATH <- file.path("..", "data", "detections_log.csv")
-
-# ── Helper: load and parse CSV ─────────────────────────────────────────────────
-load_data <- function() {
-  if (!file.exists(CSV_PATH)) {
-    return(data.frame(
-      timestamp         = character(),
-      face_detected     = integer(),
-      face_count        = integer(),
-      emotion           = character(),
-      emotion_confidence = double(),
-      sign_label        = character(),
-      sign_confidence   = double(),
-      stringsAsFactors  = FALSE
-    ))
+find_csv_path <- function() {
+  possible_paths <- c(
+    "data/detections_log.csv",
+    "../data/detections_log.csv",
+    "detections_log.csv",
+    "./detections_log.csv",
+    file.path(getwd(), "data", "detections_log.csv"),
+    file.path(getwd(), "detections_log.csv"),
+    file.path(dirname(getwd()), "data", "detections_log.csv")
+  )
+  
+  existing <- possible_paths[file.exists(possible_paths)]
+  
+  if (length(existing) > 0) {
+    return(existing[1])
+  } else {
+    return(NA_character_)
   }
-  df <- read.csv(CSV_PATH, stringsAsFactors = FALSE)
-  df$timestamp <- as.POSIXct(df$timestamp, format = "%Y-%m-%d %H:%M:%S")
+}
+
+empty_data <- function() {
+  data.frame(
+    timestamp = as.POSIXct(character()),
+    face_detected = numeric(),
+    face_count = numeric(),
+    emotion = character(),
+    emotion_confidence = numeric(),
+    sign_label = character(),
+    sign_confidence = numeric(),
+    stringsAsFactors = FALSE
+  )
+}
+
+load_data <- function() {
+  csv_path <- find_csv_path()
+  
+  if (is.na(csv_path)) {
+    message("[R] CSV file not found.")
+    return(empty_data())
+  }
+  
+  message("[R] Reading CSV from: ", csv_path)
+  
+  df <- tryCatch(
+    read.csv(csv_path, stringsAsFactors = FALSE),
+    error = function(e) {
+      message("[R] Failed to read CSV: ", e$message)
+      return(empty_data())
+    }
+  )
+  
+  if (!is.data.frame(df) || nrow(df) == 0) {
+    return(empty_data())
+  }
+  
+  # Ensure required columns exist
+  if (!"timestamp" %in% names(df)) df$timestamp <- NA
+  if (!"face_detected" %in% names(df)) df$face_detected <- 0
+  if (!"face_count" %in% names(df)) df$face_count <- 0
+  if (!"emotion" %in% names(df)) df$emotion <- "none"
+  if (!"emotion_confidence" %in% names(df)) df$emotion_confidence <- 0
+  if (!"sign_label" %in% names(df)) df$sign_label <- "none"
+  if (!"sign_confidence" %in% names(df)) df$sign_confidence <- 0
+  
+  # Parse timestamp in more than one format
+  raw_ts <- df$timestamp
+  
+  ts1 <- as.POSIXct(raw_ts, format = "%Y-%m-%d %H:%M:%S", tz = "UTC")
+  ts2 <- as.POSIXct(raw_ts, format = "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+  ts3 <- suppressWarnings(lubridate::ymd_hms(raw_ts, tz = "UTC", quiet = TRUE))
+  
+  final_ts <- ts1
+  final_ts[is.na(final_ts)] <- ts2[is.na(final_ts)]
+  final_ts[is.na(final_ts)] <- ts3[is.na(final_ts)]
+  
+  df$timestamp <- final_ts
+  
+  # Numeric cleanup
+  df$face_detected <- suppressWarnings(as.numeric(df$face_detected))
+  df$face_count <- suppressWarnings(as.numeric(df$face_count))
+  df$emotion_confidence <- suppressWarnings(as.numeric(df$emotion_confidence))
+  df$sign_confidence <- suppressWarnings(as.numeric(df$sign_confidence))
+  
+  df$face_detected[is.na(df$face_detected)] <- 0
+  df$face_count[is.na(df$face_count)] <- 0
+  df$emotion_confidence[is.na(df$emotion_confidence)] <- 0
+  df$sign_confidence[is.na(df$sign_confidence)] <- 0
+  
+  # Character cleanup
+  df$emotion <- trimws(as.character(df$emotion))
+  df$sign_label <- trimws(as.character(df$sign_label))
+  
+  df$emotion[df$emotion == "" | is.na(df$emotion)] <- "none"
+  df$sign_label[df$sign_label == "" | is.na(df$sign_label)] <- "none"
+  
   df
 }
 
 server <- function(input, output, session) {
   
-  # Auto-refresh every 3 seconds
-  auto_invalidate <- reactiveTimer(3000000)
+  auto_invalidate <- reactiveTimer(3000)
   
   data <- reactive({
     auto_invalidate()
@@ -36,148 +113,243 @@ server <- function(input, output, session) {
     load_data()
   })
   
-  # ── Value Boxes ──────────────────────────────────────────────────────────────
   output$total_frames_box <- renderValueBox({
-    valueBox(nrow(data()), "Total Log Entries", icon = icon("database"),
-             color = "blue")
+    valueBox(
+      nrow(data()),
+      "Total Entries",
+      icon = icon("database"),
+      color = "purple"
+    )
   })
   
   output$face_rate_box <- renderValueBox({
     df <- data()
-    rate <- if (nrow(df) > 0) paste0(round(mean(df$face_detected) * 100, 1), "%") else "N/A"
-    valueBox(rate, "Face Detection Rate", icon = icon("user"), color = "green")
+    
+    rate <- if (nrow(df) > 0) {
+      paste0(round(mean(df$face_detected, na.rm = TRUE) * 100, 1), "%")
+    } else {
+      "N/A"
+    }
+    
+    valueBox(
+      rate,
+      "Face Detection",
+      icon = icon("user"),
+      color = "aqua"
+    )
   })
   
   output$top_emotion_box <- renderValueBox({
-    df <- data() %>% filter(emotion != "none")
-    top <- if (nrow(df) > 0) names(sort(table(df$emotion), decreasing = TRUE))[1] else "N/A"
-    valueBox(top, "Top Emotion", icon = icon("smile"), color = "yellow")
+    df <- data() %>% filter(tolower(emotion) != "none")
+    
+    top <- if (nrow(df) > 0) {
+      names(sort(table(df$emotion), decreasing = TRUE))[1]
+    } else {
+      "N/A"
+    }
+    
+    valueBox(
+      top,
+      "Top Emotion",
+      icon = icon("smile-o"),
+      color = "yellow"
+    )
   })
   
   output$top_sign_box <- renderValueBox({
-    df <- data() %>% filter(sign_label != "none")
-    top <- if (nrow(df) > 0) names(sort(table(df$sign_label), decreasing = TRUE))[1] else "N/A"
-    valueBox(top, "Top ASL Sign", icon = icon("hand-paper"), color = "red")
+    df <- data() %>% filter(tolower(sign_label) != "none")
+    
+    top <- if (nrow(df) > 0) {
+      names(sort(table(df$sign_label), decreasing = TRUE))[1]
+    } else {
+      "N/A"
+    }
+    
+    valueBox(
+      top,
+      "Top Sign",
+      icon = icon("hand-o-up"),
+      color = "red"
+    )
   })
   
-  # ── Face Timeline ────────────────────────────────────────────────────────────
   output$face_timeline <- renderPlotly({
-    df <- data()
+    df <- data() %>% filter(!is.na(timestamp))
+    
     if (nrow(df) == 0) return(plotly_empty())
-    plot_ly(df, x = ~timestamp, y = ~face_count, type = 'scatter', mode = 'lines+markers',
-            line = list(color = '#00d4ff'), marker = list(color = '#00d4ff', size = 4)) %>%
+    
+    plot_ly(
+      df,
+      x = ~timestamp,
+      y = ~face_count,
+      type = "scatter",
+      mode = "lines+markers",
+      line = list(color = "#06b6d4"),
+      marker = list(color = "#06b6d4", size = 5)
+    ) %>%
       layout(
-        paper_bgcolor = '#1a1a2e', plot_bgcolor = '#16213e',
-        font = list(color = '#eee'),
-        xaxis = list(title = "Time", gridcolor = '#333'),
-        yaxis = list(title = "Faces Detected", gridcolor = '#333')
+        paper_bgcolor = "#0f172a",
+        plot_bgcolor = "#0f172a",
+        font = list(color = "#ffffff"),
+        xaxis = list(title = "Time", gridcolor = "#2a3446"),
+        yaxis = list(title = "Faces Detected", gridcolor = "#2a3446")
       )
   })
   
-  # ── Summary Table ────────────────────────────────────────────────────────────
   output$summary_table <- renderTable({
     df <- data()
+    
     data.frame(
-      Metric = c("Total Entries", "Faces Detected", "Unique Emotions", "Unique Signs"),
-      Value  = c(
+      Metric = c("Total", "Faces", "Emotions", "Signs"),
+      Value = c(
         nrow(df),
         sum(df$face_detected, na.rm = TRUE),
-        length(unique(df$emotion[df$emotion != "none"])),
-        length(unique(df$sign_label[df$sign_label != "none"]))
+        length(unique(df$emotion[tolower(df$emotion) != "none"])),
+        length(unique(df$sign_label[tolower(df$sign_label) != "none"]))
       )
     )
   }, striped = TRUE, hover = TRUE, bordered = TRUE)
   
-  # ── Emotion Pie ──────────────────────────────────────────────────────────────
   output$emotion_pie <- renderPlotly({
-    df <- data() %>% filter(emotion != "none")
+    df <- data() %>% filter(tolower(emotion) != "none")
+    
     if (nrow(df) == 0) return(plotly_empty())
-    counts <- as.data.frame(table(df$emotion))
-    plot_ly(counts, labels = ~Var1, values = ~Freq, type = 'pie',
-            marker = list(colors = c('#e94560','#f5a623','#7ed321','#4a90e2','#bd10e0','#50e3c2','#b8e986'))) %>%
-      layout(paper_bgcolor = '#1a1a2e', font = list(color = '#eee'),
-             showlegend = TRUE)
-  })
-  
-  # ── Emotion Timeline ─────────────────────────────────────────────────────────
-  output$emotion_timeline <- renderPlotly({
-    df <- data() %>% filter(emotion != "none")
-    if (nrow(df) == 0) return(plotly_empty())
-    plot_ly(df, x = ~timestamp, y = ~emotion_confidence, color = ~emotion,
-            type = 'scatter', mode = 'markers',
-            marker = list(size = 6, opacity = 0.8)) %>%
+    
+    counts <- as.data.frame(table(df$emotion), stringsAsFactors = FALSE)
+    colnames(counts) <- c("emotion", "count")
+    
+    plot_ly(
+      counts,
+      labels = ~emotion,
+      values = ~count,
+      type = "pie"
+    ) %>%
       layout(
-        paper_bgcolor = '#1a1a2e', plot_bgcolor = '#16213e',
-        font = list(color = '#eee'),
-        xaxis = list(title = "Time", gridcolor = '#333'),
-        yaxis = list(title = "Confidence (%)", gridcolor = '#333')
+        paper_bgcolor = "#0f172a",
+        font = list(color = "#ffffff")
       )
   })
   
-  # ── Emotion Confidence Boxplot ────────────────────────────────────────────────
-  output$emotion_confidence_box <- renderPlotly({
-    df <- data() %>% filter(emotion != "none")
+  output$emotion_timeline <- renderPlotly({
+    df <- data() %>%
+      filter(tolower(emotion) != "none", !is.na(timestamp))
+    
     if (nrow(df) == 0) return(plotly_empty())
-    plot_ly(df, x = ~emotion, y = ~emotion_confidence, type = 'box',
-            color = ~emotion) %>%
+    
+    plot_ly(
+      df,
+      x = ~timestamp,
+      y = ~emotion_confidence,
+      color = ~emotion,
+      type = "scatter",
+      mode = "markers"
+    ) %>%
       layout(
-        paper_bgcolor = '#1a1a2e', plot_bgcolor = '#16213e',
-        font = list(color = '#eee'),
-        xaxis = list(title = "Emotion", gridcolor = '#333'),
-        yaxis = list(title = "Confidence (%)", gridcolor = '#333'),
+        paper_bgcolor = "#0f172a",
+        plot_bgcolor = "#0f172a",
+        font = list(color = "#ffffff"),
+        xaxis = list(title = "Time", gridcolor = "#2a3446"),
+        yaxis = list(title = "Confidence", gridcolor = "#2a3446")
+      )
+  })
+  
+  output$emotion_confidence_box <- renderPlotly({
+    df <- data() %>% filter(tolower(emotion) != "none")
+    
+    if (nrow(df) == 0) return(plotly_empty())
+    
+    plot_ly(
+      df,
+      x = ~emotion,
+      y = ~emotion_confidence,
+      color = ~emotion,
+      type = "box"
+    ) %>%
+      layout(
+        paper_bgcolor = "#0f172a",
+        plot_bgcolor = "#0f172a",
+        font = list(color = "#ffffff"),
+        xaxis = list(title = "Emotion", gridcolor = "#2a3446"),
+        yaxis = list(title = "Confidence", gridcolor = "#2a3446"),
         showlegend = FALSE
       )
   })
   
-  # ── Sign Bar Chart ───────────────────────────────────────────────────────────
   output$sign_bar <- renderPlotly({
-    df <- data() %>% filter(sign_label != "none")
+    df <- data() %>% filter(tolower(sign_label) != "none")
+    
     if (nrow(df) == 0) return(plotly_empty())
-    counts <- as.data.frame(table(df$sign_label)) %>% arrange(desc(Freq))
-    plot_ly(counts, x = ~Var1, y = ~Freq, type = 'bar',
-            marker = list(color = '#e94560')) %>%
+    
+    counts <- as.data.frame(table(df$sign_label), stringsAsFactors = FALSE)
+    colnames(counts) <- c("sign", "count")
+    
+    plot_ly(
+      counts,
+      x = ~sign,
+      y = ~count,
+      type = "bar",
+      marker = list(color = "#e94560")
+    ) %>%
       layout(
-        paper_bgcolor = '#1a1a2e', plot_bgcolor = '#16213e',
-        font = list(color = '#eee'),
-        xaxis = list(title = "ASL Sign", gridcolor = '#333'),
-        yaxis = list(title = "Count", gridcolor = '#333')
+        paper_bgcolor = "#0f172a",
+        plot_bgcolor = "#0f172a",
+        font = list(color = "#ffffff"),
+        xaxis = list(title = "ASL Sign", gridcolor = "#2a3446"),
+        yaxis = list(title = "Count", gridcolor = "#2a3446")
       )
   })
   
-  # ── Sign Timeline ─────────────────────────────────────────────────────────────
   output$sign_timeline <- renderPlotly({
-    df <- data() %>% filter(sign_label != "none")
+    df <- data() %>%
+      filter(tolower(sign_label) != "none", !is.na(timestamp))
+    
     if (nrow(df) == 0) return(plotly_empty())
-    plot_ly(df, x = ~timestamp, y = ~sign_confidence, color = ~sign_label,
-            type = 'scatter', mode = 'markers',
-            marker = list(size = 7, opacity = 0.85)) %>%
+    
+    plot_ly(
+      df,
+      x = ~timestamp,
+      y = ~sign_confidence,
+      color = ~sign_label,
+      type = "scatter",
+      mode = "markers"
+    ) %>%
       layout(
-        paper_bgcolor = '#1a1a2e', plot_bgcolor = '#16213e',
-        font = list(color = '#eee'),
-        xaxis = list(title = "Time", gridcolor = '#333'),
-        yaxis = list(title = "Confidence", gridcolor = '#333')
+        paper_bgcolor = "#0f172a",
+        plot_bgcolor = "#0f172a",
+        font = list(color = "#ffffff"),
+        xaxis = list(title = "Time", gridcolor = "#2a3446"),
+        yaxis = list(title = "Confidence", gridcolor = "#2a3446")
       )
   })
   
-  # ── Sign Confidence Histogram ─────────────────────────────────────────────────
   output$sign_conf_hist <- renderPlotly({
-    df <- data() %>% filter(sign_label != "none")
+    df <- data() %>% filter(tolower(sign_label) != "none")
+    
     if (nrow(df) == 0) return(plotly_empty())
-    plot_ly(df, x = ~sign_confidence, type = 'histogram', nbinsx = 30,
-            marker = list(color = '#f5a623', line = list(color = '#1a1a2e', width = 1))) %>%
+    
+    plot_ly(
+      df,
+      x = ~sign_confidence,
+      type = "histogram",
+      marker = list(color = "#f59e0b")
+    ) %>%
       layout(
-        paper_bgcolor = '#1a1a2e', plot_bgcolor = '#16213e',
-        font = list(color = '#eee'),
-        xaxis = list(title = "Confidence Score", gridcolor = '#333'),
-        yaxis = list(title = "Count", gridcolor = '#333')
+        paper_bgcolor = "#0f172a",
+        plot_bgcolor = "#0f172a",
+        font = list(color = "#ffffff"),
+        xaxis = list(title = "Confidence Score", gridcolor = "#2a3446"),
+        yaxis = list(title = "Count", gridcolor = "#2a3446")
       )
   })
   
-  # ── Raw Log Table ─────────────────────────────────────────────────────────────
   output$raw_table <- renderDT({
-    df <- data() %>% tail(500) %>% arrange(desc(timestamp))
-    datatable(df, options = list(pageLength = 20, scrollX = TRUE),
-              class = 'table-dark table-bordered table-hover')
+    df <- data()
+    
+    datatable(
+      tail(df, 500),
+      options = list(pageLength = 10, scrollX = TRUE),
+      rownames = FALSE,
+      class = "cell-border stripe hover"
+    )
   })
 }
-
