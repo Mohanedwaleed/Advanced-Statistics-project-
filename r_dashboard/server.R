@@ -1,183 +1,239 @@
 library(shiny)
+library(shinydashboard)
 library(dplyr)
-library(lubridate)
 library(plotly)
 library(DT)
 
-CSV_PATH <- file.path("..", "data", "detections_log.csv")
+# Use relative path so it works on any machine
+CSV_PATH <- "students_dashboard_data.csv"
 
-# ── Helper: load and parse CSV ─────────────────────────────────────────────────
 load_data <- function() {
   if (!file.exists(CSV_PATH)) {
     return(data.frame(
-      timestamp         = character(),
-      face_detected     = integer(),
-      face_count        = integer(),
-      emotion           = character(),
-      emotion_confidence = double(),
-      sign_label        = character(),
-      sign_confidence   = double(),
-      stringsAsFactors  = FALSE
+      Student_ID            = character(),
+      Student_Name          = character(),
+      Math                  = integer(),
+      Programming           = integer(),
+      Database              = integer(),
+      Statistics            = integer(),
+      Software_Engineering  = integer(),
+      Total                 = integer(),
+      Average               = double(),
+      Grade                 = character(),
+      Attendance_Percentage = double(),
+      Status                = character(),
+      stringsAsFactors      = FALSE
     ))
   }
+  
   df <- read.csv(CSV_PATH, stringsAsFactors = FALSE)
-  df$timestamp <- as.POSIXct(df$timestamp, format = "%Y-%m-%d %H:%M:%S")
   df
 }
 
 server <- function(input, output, session) {
   
-  # Auto-refresh every 3 seconds
-  auto_invalidate <- reactiveTimer(3000000)
+  logged_in <- reactiveVal(FALSE)
   
-  data <- reactive({
-    auto_invalidate()
-    input$refresh_btn
+  observeEvent(input$login_btn, {
+    if (input$username == "Mohamed fathy" && input$password == "1234") {
+      logged_in(TRUE)
+    } else {
+      showNotification("Invalid username or password", type = "error")
+    }
+  })
+  
+  observeEvent(input$logout_btn, {
+    logged_in(FALSE)
+  })
+  
+  output$app_ui <- renderUI({
+    if (!logged_in()) {
+      ui_login
+    } else {
+      dashboard_ui
+    }
+  })
+  
+  data <- eventReactive(input$refresh_btn, {
     load_data()
+  }, ignoreNULL = FALSE)
+  
+  # ── Value boxes ────────────────────────────────────────────────────────────
+  
+  output$total_students_box <- renderValueBox({
+    valueBox(nrow(data()), "Total Students",
+             icon = icon("users"), color = "blue")
   })
   
-  # ── Value Boxes ──────────────────────────────────────────────────────────────
-  output$total_frames_box <- renderValueBox({
-    valueBox(nrow(data()), "Total Log Entries", icon = icon("database"),
-             color = "blue")
+  output$avg_score_box <- renderValueBox({
+    df  <- data()
+    val <- if (nrow(df) > 0) round(mean(df$Average, na.rm = TRUE), 1) else "N/A"
+    valueBox(val, "Class Average Score",
+             icon = icon("graduation-cap"), color = "green")
   })
   
-  output$face_rate_box <- renderValueBox({
-    df <- data()
-    rate <- if (nrow(df) > 0) paste0(round(mean(df$face_detected) * 100, 1), "%") else "N/A"
-    valueBox(rate, "Face Detection Rate", icon = icon("user"), color = "green")
+  output$top_grade_box <- renderValueBox({
+    df  <- data()
+    top <- if (nrow(df) > 0) names(sort(table(df$Grade), decreasing = TRUE))[1] else "N/A"
+    valueBox(top, "Most Common Grade",
+             icon = icon("star"), color = "yellow")
   })
   
-  output$top_emotion_box <- renderValueBox({
-    df <- data() %>% filter(emotion != "none")
-    top <- if (nrow(df) > 0) names(sort(table(df$emotion), decreasing = TRUE))[1] else "N/A"
-    valueBox(top, "Top Emotion", icon = icon("smile"), color = "yellow")
+  output$attendance_box <- renderValueBox({
+    df  <- data()
+    val <- if (nrow(df) > 0) paste0(round(mean(df$Attendance_Percentage, na.rm = TRUE), 1), "%") else "N/A"
+    valueBox(val, "Avg Attendance",
+             icon = icon("calendar-check"), color = "red")
   })
   
-  output$top_sign_box <- renderValueBox({
-    df <- data() %>% filter(sign_label != "none")
-    top <- if (nrow(df) > 0) names(sort(table(df$sign_label), decreasing = TRUE))[1] else "N/A"
-    valueBox(top, "Top ASL Sign", icon = icon("hand-paper"), color = "red")
-  })
+  # ── Overview tab ───────────────────────────────────────────────────────────
   
-  # ── Face Timeline ────────────────────────────────────────────────────────────
-  output$face_timeline <- renderPlotly({
+  # Bar chart: average score per subject
+  output$subject_avg_chart <- renderPlotly({
     df <- data()
     if (nrow(df) == 0) return(plotly_empty())
-    plot_ly(df, x = ~timestamp, y = ~face_count, type = 'scatter', mode = 'lines+markers',
-            line = list(color = '#00d4ff'), marker = list(color = '#00d4ff', size = 4)) %>%
+    
+    subjects <- c("Math", "Programming", "Database", "Statistics", "Software_Engineering")
+    avgs     <- sapply(subjects, function(s) round(mean(df[[s]], na.rm = TRUE), 1))
+    labels   <- c("Math", "Programming", "Database", "Statistics", "Soft. Eng.")
+    
+    plot_ly(
+      x    = labels,
+      y    = avgs,
+      type = "bar",
+      marker = list(
+        color = c("#2563eb", "#7c3aed", "#06b6d4", "#22c55e", "#f59e0b")
+      )
+    ) %>%
       layout(
-        paper_bgcolor = '#1a1a2e', plot_bgcolor = '#16213e',
-        font = list(color = '#eee'),
-        xaxis = list(title = "Time", gridcolor = '#333'),
-        yaxis = list(title = "Faces Detected", gridcolor = '#333')
+        paper_bgcolor = "rgba(0,0,0,0)",
+        plot_bgcolor  = "rgba(15,23,42,0.4)",
+        font  = list(color = "#e5e7eb"),
+        xaxis = list(title = "Subject",  gridcolor = "rgba(255,255,255,0.08)"),
+        yaxis = list(title = "Avg Score", gridcolor = "rgba(255,255,255,0.08)",
+                     range = c(0, 100))
       )
   })
   
-  # ── Summary Table ────────────────────────────────────────────────────────────
+  # Summary table
   output$summary_table <- renderTable({
     df <- data()
+    
     data.frame(
-      Metric = c("Total Entries", "Faces Detected", "Unique Emotions", "Unique Signs"),
+      Metric = c("Total Students", "Class Average", "Pass Rate", "Avg Attendance"),
       Value  = c(
         nrow(df),
-        sum(df$face_detected, na.rm = TRUE),
-        length(unique(df$emotion[df$emotion != "none"])),
-        length(unique(df$sign_label[df$sign_label != "none"]))
+        if (nrow(df) > 0) round(mean(df$Average, na.rm = TRUE), 1) else "N/A",
+        if (nrow(df) > 0) paste0(round(mean(df$Status != "Fail") * 100, 1), "%") else "N/A",
+        if (nrow(df) > 0) paste0(round(mean(df$Attendance_Percentage, na.rm = TRUE), 1), "%") else "N/A"
       )
     )
-  }, striped = TRUE, hover = TRUE, bordered = TRUE)
+  }, striped = FALSE, hover = FALSE, bordered = TRUE)
   
-  # ── Emotion Pie ──────────────────────────────────────────────────────────────
-  output$emotion_pie <- renderPlotly({
-    df <- data() %>% filter(emotion != "none")
-    if (nrow(df) == 0) return(plotly_empty())
-    counts <- as.data.frame(table(df$emotion))
-    plot_ly(counts, labels = ~Var1, values = ~Freq, type = 'pie',
-            marker = list(colors = c('#e94560','#f5a623','#7ed321','#4a90e2','#bd10e0','#50e3c2','#b8e986'))) %>%
-      layout(paper_bgcolor = '#1a1a2e', font = list(color = '#eee'),
-             showlegend = TRUE)
-  })
+  # ── Grades tab ─────────────────────────────────────────────────────────────
   
-  # ── Emotion Timeline ─────────────────────────────────────────────────────────
-  output$emotion_timeline <- renderPlotly({
-    df <- data() %>% filter(emotion != "none")
+  # Pie chart: grade distribution
+  output$grade_pie <- renderPlotly({
+    df <- data()
     if (nrow(df) == 0) return(plotly_empty())
-    plot_ly(df, x = ~timestamp, y = ~emotion_confidence, color = ~emotion,
-            type = 'scatter', mode = 'markers',
-            marker = list(size = 6, opacity = 0.8)) %>%
+    
+    counts <- as.data.frame(table(df$Grade))
+    plot_ly(counts, labels = ~Var1, values = ~Freq, type = "pie") %>%
       layout(
-        paper_bgcolor = '#1a1a2e', plot_bgcolor = '#16213e',
-        font = list(color = '#eee'),
-        xaxis = list(title = "Time", gridcolor = '#333'),
-        yaxis = list(title = "Confidence (%)", gridcolor = '#333')
+        paper_bgcolor = "rgba(0,0,0,0)",
+        font          = list(color = "#e5e7eb"),
+        showlegend    = TRUE
       )
   })
   
-  # ── Emotion Confidence Boxplot ────────────────────────────────────────────────
-  output$emotion_confidence_box <- renderPlotly({
-    df <- data() %>% filter(emotion != "none")
+  # Scatter: Average vs Attendance
+  output$avg_attendance_scatter <- renderPlotly({
+    df <- data()
     if (nrow(df) == 0) return(plotly_empty())
-    plot_ly(df, x = ~emotion, y = ~emotion_confidence, type = 'box',
-            color = ~emotion) %>%
+    
+    plot_ly(
+      df,
+      x    = ~Attendance_Percentage,
+      y    = ~Average,
+      type = "scatter",
+      mode = "markers",
+      color = ~Grade,
+      text  = ~Student_Name,
+      marker = list(size = 9, opacity = 0.85)
+    ) %>%
       layout(
-        paper_bgcolor = '#1a1a2e', plot_bgcolor = '#16213e',
-        font = list(color = '#eee'),
-        xaxis = list(title = "Emotion", gridcolor = '#333'),
-        yaxis = list(title = "Confidence (%)", gridcolor = '#333'),
+        paper_bgcolor = "rgba(0,0,0,0)",
+        plot_bgcolor  = "rgba(15,23,42,0.4)",
+        font  = list(color = "#e5e7eb"),
+        xaxis = list(title = "Attendance (%)", gridcolor = "rgba(255,255,255,0.08)"),
+        yaxis = list(title = "Average Score",  gridcolor = "rgba(255,255,255,0.08)")
+      )
+  })
+  
+  # Box plot: score distribution by grade
+  output$grade_score_box <- renderPlotly({
+    df <- data()
+    if (nrow(df) == 0) return(plotly_empty())
+    
+    plot_ly(df, x = ~Grade, y = ~Average, type = "box", color = ~Grade) %>%
+      layout(
+        paper_bgcolor = "rgba(0,0,0,0)",
+        plot_bgcolor  = "rgba(15,23,42,0.4)",
+        font     = list(color = "#e5e7eb"),
+        xaxis    = list(title = "Grade",         gridcolor = "rgba(255,255,255,0.08)"),
+        yaxis    = list(title = "Average Score", gridcolor = "rgba(255,255,255,0.08)"),
         showlegend = FALSE
       )
   })
   
-  # ── Sign Bar Chart ───────────────────────────────────────────────────────────
-  output$sign_bar <- renderPlotly({
-    df <- data() %>% filter(sign_label != "none")
+  # ── Performance tab ────────────────────────────────────────────────────────
+  
+  # Bar: subject averages (wider view)
+  output$subject_bar <- renderPlotly({
+    df       <- data()
     if (nrow(df) == 0) return(plotly_empty())
-    counts <- as.data.frame(table(df$sign_label)) %>% arrange(desc(Freq))
-    plot_ly(counts, x = ~Var1, y = ~Freq, type = 'bar',
-            marker = list(color = '#e94560')) %>%
+    subjects <- c("Math", "Programming", "Database", "Statistics", "Software_Engineering")
+    avgs     <- sapply(subjects, function(s) round(mean(df[[s]], na.rm = TRUE), 1))
+    labels   <- c("Math", "Programming", "Database", "Statistics", "Soft. Eng.")
+    
+    plot_ly(x = labels, y = avgs, type = "bar",
+            marker = list(color = "#7c3aed")) %>%
       layout(
-        paper_bgcolor = '#1a1a2e', plot_bgcolor = '#16213e',
-        font = list(color = '#eee'),
-        xaxis = list(title = "ASL Sign", gridcolor = '#333'),
-        yaxis = list(title = "Count", gridcolor = '#333')
+        paper_bgcolor = "rgba(0,0,0,0)",
+        plot_bgcolor  = "rgba(15,23,42,0.4)",
+        font  = list(color = "#e5e7eb"),
+        xaxis = list(title = "Subject",   gridcolor = "rgba(255,255,255,0.08)"),
+        yaxis = list(title = "Avg Score", gridcolor = "rgba(255,255,255,0.08)",
+                     range = c(0, 100))
       )
   })
   
-  # ── Sign Timeline ─────────────────────────────────────────────────────────────
-  output$sign_timeline <- renderPlotly({
-    df <- data() %>% filter(sign_label != "none")
+  # Histogram: Average score distribution
+  output$avg_hist <- renderPlotly({
+    df <- data()
     if (nrow(df) == 0) return(plotly_empty())
-    plot_ly(df, x = ~timestamp, y = ~sign_confidence, color = ~sign_label,
-            type = 'scatter', mode = 'markers',
-            marker = list(size = 7, opacity = 0.85)) %>%
+    
+    plot_ly(df, x = ~Average, type = "histogram", nbinsx = 15,
+            marker = list(color = "#38bdf8")) %>%
       layout(
-        paper_bgcolor = '#1a1a2e', plot_bgcolor = '#16213e',
-        font = list(color = '#eee'),
-        xaxis = list(title = "Time", gridcolor = '#333'),
-        yaxis = list(title = "Confidence", gridcolor = '#333')
+        paper_bgcolor = "rgba(0,0,0,0)",
+        plot_bgcolor  = "rgba(15,23,42,0.4)",
+        font  = list(color = "#e5e7eb"),
+        xaxis = list(title = "Average Score", gridcolor = "rgba(255,255,255,0.08)"),
+        yaxis = list(title = "Count",         gridcolor = "rgba(255,255,255,0.08)")
       )
   })
   
-  # ── Sign Confidence Histogram ─────────────────────────────────────────────────
-  output$sign_conf_hist <- renderPlotly({
-    df <- data() %>% filter(sign_label != "none")
-    if (nrow(df) == 0) return(plotly_empty())
-    plot_ly(df, x = ~sign_confidence, type = 'histogram', nbinsx = 30,
-            marker = list(color = '#f5a623', line = list(color = '#1a1a2e', width = 1))) %>%
-      layout(
-        paper_bgcolor = '#1a1a2e', plot_bgcolor = '#16213e',
-        font = list(color = '#eee'),
-        xaxis = list(title = "Confidence Score", gridcolor = '#333'),
-        yaxis = list(title = "Count", gridcolor = '#333')
-      )
-  })
+  # ── Raw log tab ────────────────────────────────────────────────────────────
   
-  # ── Raw Log Table ─────────────────────────────────────────────────────────────
   output$raw_table <- renderDT({
-    df <- data() %>% tail(500) %>% arrange(desc(timestamp))
-    datatable(df, options = list(pageLength = 20, scrollX = TRUE),
-              class = 'table-dark table-bordered table-hover')
+    df <- data()
+    
+    datatable(
+      df,
+      options = list(pageLength = 20, scrollX = TRUE),
+      class   = "table-dark table-bordered table-hover"
+    )
   })
 }
 
